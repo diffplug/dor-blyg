@@ -1,0 +1,23 @@
+{
+  "name": "dor-blyg",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "A mobile-first Dor Tool for reading and writing a blyg through Blygger Studio",
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning src/main.ts",
+    "check": "tsc --noEmit",
+    "test": "node --test test/*.test.ts"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "dependencies": {
+    "@dor-tools/api": "^0.1.0",
+    "@dor-tools/scaffold": "^0.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2"
+  }
+}

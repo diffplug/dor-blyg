@@ -1,0 +1,3 @@
+minimumReleaseAgeExclude:
+  - '@dor-tools/api@0.1.0'
+  - '@dor-tools/scaffold@0.1.0'

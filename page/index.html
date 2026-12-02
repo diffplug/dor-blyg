@@ -1,0 +1,17 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+<title>blyg</title><link rel="stylesheet" href="app.css"></head><body>
+<main id="feed" tabindex="-1" aria-label="Feed"></main>
+<nav id="dock" aria-label="Actions"><button id="refresh" aria-label="Refresh feed">↻</button><button id="filter" aria-pressed="false">Unread</button><button id="drafts">Drafts</button><button id="new" aria-label="New post">＋</button></nav>
+<button id="quote" hidden>Respond with quote</button>
+<section id="compose" aria-label="Post" hidden>
+  <header><button id="back" aria-label="Back to feed">‹</button><span id="sync" role="status"></span><button id="undo" aria-label="Undo the agent’s last edit" hidden>↶</button><button id="mode" aria-pressed="false">Preview</button><button id="publish" class="primary">Publish</button></header>
+  <div id="notice" role="alert" hidden></div>
+  <textarea id="text" aria-label="Post text" placeholder="Write…" spellcheck="true"></textarea>
+  <div id="preview" class="prose" hidden></div>
+  <div id="chat"><div id="log" aria-live="polite" aria-label="Conversation"></div><div id="chips"></div>
+  <form id="ask"><textarea id="message" rows="1" aria-label="Message the agent" placeholder="Ask the agent to edit…"></textarea><button id="send" class="primary" aria-label="Send">↑</button></form></div>
+</section>
+<dialog id="dialog"></dialog>
+<div id="toast" role="status" hidden></div>
+<script type="module" src="app.js"></script></body></html>

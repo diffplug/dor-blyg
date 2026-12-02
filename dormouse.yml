@@ -1,0 +1,7 @@
+tools:
+  # Reads the owner's blyg feed and writes posts through Blygger Studio. Page only: it publishes as the owner, so agents should not drive it.
+  blyg:
+    run: [node, --disable-warning=ExperimentalWarning, $HERE/src/main.ts, "https://blyg.nedshed.dev", $ARGS]
+    render: iframe
+    port: announced
+    prespawn_dedupe: [blyg, $HERE]
