@@ -1,6 +1,5 @@
-type Entry = { key: string; sub: string; id: string; title: string; html: string; at: string; own: boolean; l0: boolean; withdrawn: boolean; kind: string; url: string | null; version: number; unread: boolean };
-type Chat = { role: 'you' | 'agent' | 'note'; text: string };
-type Draft = { id: string; text: string; rev: number; kind: string; status: string; version: number; sync: string; syncError: string | null; conflictText: string | null; chat: Chat[]; running: boolean; canUndo: boolean; sources: { id: string; title: string }[]; broken: { id: string; line: number }[] };
+import type { FeedEntry as Entry } from '../src/feed.ts';
+import type { DraftView as Draft } from '../src/drafts.ts';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const feedEl = $('feed'), dock = $('dock'), compose = $('compose'), textEl = $<HTMLTextAreaElement>('text'), previewEl = $('preview');
@@ -67,6 +66,8 @@ function clean(html: string): DocumentFragment {
 
 const entries = new Map<string, Entry>();
 let count = 0, done = false, loading = false, unreadOnly = false;
+/** Scrolling loads nothing before this, so it does not retry a Studio that is refusing. */
+let loadAfter = 0;
 
 const age = (iso: string) => {
   const s = (Date.now() - Date.parse(iso)) / 1000;
@@ -74,8 +75,7 @@ const age = (iso: string) => {
 };
 
 function article(e: Entry): HTMLElement {
-  const body = el('div', { className: 'prose' });
-  body.append(e.withdrawn ? 'Withdrawn.' : clean(e.html));
+  const body = el('div', { className: 'prose' }, e.withdrawn ? 'Withdrawn.' : clean(e.html));
   const node = el('article', {}, el('div', { className: 'by' }, el('b', { textContent: e.title }), el('span', { textContent: age(e.at) })), body);
   node.dataset.key = e.key;
   node.classList.toggle('unread', e.unread);
@@ -84,21 +84,30 @@ function article(e: Entry): HTMLElement {
     const open = node.querySelector('.acts');
     if (open) { open.remove(); return; }
     const acts = el('div', { className: 'acts' });
-    if (!e.withdrawn) acts.append(el('button', { textContent: e.own ? 'Edit' : 'Respond', onclick: () => e.own ? openDraft(e.id) : respond(e.key) }));
-    if (e.own && !e.withdrawn) acts.append(el('button', { textContent: 'Respond', onclick: () => respond(e.key) }));
+    if (!e.withdrawn) acts.append(...(e.own ? [button('Edit', () => openDraft(e.id))] : []), button('Respond', () => respond(e.key)));
     if (e.url) acts.append(el('a', { href: e.url, target: '_blank', rel: 'noopener noreferrer', textContent: 'Open ↗' }));
     node.append(acts);
-  });
-  requestAnimationFrame(() => {
-    if (body.scrollHeight <= innerHeight * 1.1) return;
-    body.classList.add('clip');
-    const more = el('button', { className: 'more', textContent: 'More', onclick: () => { body.classList.remove('clip'); more.remove(); } });
-    body.after(more);
   });
   return node;
 }
 
 const show = (e: Entry) => !unreadOnly || e.unread;
+
+/** Adds entries to the feed, folding the long ones: every height is read before anything moves. */
+function append(list: Entry[]) {
+  const nodes = list.filter(show).map(article);
+  feedEl.append(...nodes);
+  const long = nodes.map(n => n.querySelector<HTMLElement>('.prose')!).filter(b => b.scrollHeight > innerHeight * 1.1);
+  for (const body of long) {
+    const more = button('More', () => { body.classList.remove('clip'); more.remove(); }, 'more');
+    body.classList.add('clip');
+    body.after(more);
+  }
+  feedEl.querySelector('.empty')?.remove();
+  if (!done && unreadOnly && short()) feedEl.append(el('p', { className: 'empty' }, button('Look further back', () => attempt(() => load()), 'more')));
+  else if (!feedEl.children.length && done) feedEl.append(el('p', { className: 'empty', textContent: unreadOnly ? 'Nothing unread.' : 'Nothing here yet.' }));
+}
+const short = () => feedEl.scrollHeight < feedEl.clientHeight * 2;
 
 async function load(refresh = false) {
   if (loading || (done && !refresh)) return;
@@ -106,27 +115,29 @@ async function load(refresh = false) {
   try {
     const page = await api<{ entries: Entry[]; done: boolean }>('feed', { from: refresh ? 0 : count, refresh });
     if (refresh) { entries.clear(); count = 0; feedEl.replaceChildren(); feedEl.scrollTop = 0; }
-    for (const e of page.entries) { entries.set(e.key, e); if (show(e)) feedEl.append(article(e)); }
+    for (const e of page.entries) entries.set(e.key, e);
     count += page.entries.length;
     done = page.done;
-    feedEl.querySelector('.empty')?.remove();
-    if (!feedEl.children.length && done) feedEl.append(el('p', { className: 'empty', textContent: unreadOnly ? 'Nothing unread.' : 'Nothing here yet.' }));
+    append(page.entries);
+  } catch (error) {
+    loadAfter = Date.now() + 5000;
+    throw error;
   } finally { loading = false; }
-  if (!done && feedEl.scrollHeight < feedEl.clientHeight * 2) await load();
+  if (!done && !unreadOnly && short()) await load();
 }
 
 function redraw() {
-  feedEl.replaceChildren(...[...entries.values()].filter(show).map(article));
+  feedEl.replaceChildren();
   feedEl.scrollTop = 0;
-  if (!feedEl.children.length) feedEl.append(el('p', { className: 'empty', textContent: 'Nothing unread.' }));
-  attempt(() => load());
+  append([...entries.values()]);
+  if (!unreadOnly && short()) attempt(() => load());
 }
 
 let lastTop = 0, readTimer = 0;
 feedEl.addEventListener('scroll', () => {
   const top = feedEl.scrollTop;
   if (Math.abs(top - lastTop) > 8) { dock.classList.toggle('away', top > lastTop && top > 80); lastTop = top; }
-  if (top + feedEl.clientHeight * 2.5 > feedEl.scrollHeight) attempt(() => load());
+  if (Date.now() > loadAfter && top + feedEl.clientHeight * 2.5 > feedEl.scrollHeight) attempt(() => load());
   clearTimeout(readTimer);
   readTimer = window.setTimeout(markPassed, 400);
 }, { passive: true });
@@ -172,18 +183,20 @@ const respond = (key: string, selection?: string) => attempt(async () => openDra
 let draft: Draft | null = null;
 /** The text the page last had from, or gave to, the laptop. */
 let base = '';
-let saveTimer = 0, saving: Promise<void> | null = null, previewing = false, live = '', opening = 0;
+/** Text typed here that the laptop's newer copy replaced. */
+let rescued: string | null = null;
+let saveTimer = 0, saving: Promise<void> | null = null, previewing = false, previewed: string | null = null, live = '', opening = 0;
 
 async function openDraft(id: string) {
   const turn = ++opening;
   await attempt(async () => {
     await flush();
-    const next = await api<Draft>('draft', { id });
+    const next = await api<Draft>('open', { id });
     if (turn !== opening) return;
-    draft = next; base = next.text; textEl.value = next.text; live = ''; setPreview(false);
+    live = ''; previewed = null; rescued = null; textEl.value = base = ''; setPreview(false);
     compose.hidden = false; document.body.classList.add('writing');
     logEl.replaceChildren();
-    render();
+    take(next);
     if (!next.text) textEl.focus();
   });
 }
@@ -206,61 +219,56 @@ function render() {
   if (!draft) return;
   const d = draft;
   textEl.readOnly = d.running;
-  $('sync').textContent = d.running ? 'Agent is editing…' : ({ saved: 'In Studio', pending: 'On laptop', offline: 'On laptop · Studio unreachable', conflict: 'Changed in Studio', error: d.syncError ?? 'Not synced' } as Record<string, string>)[d.sync];
+  $('sync').textContent = d.running ? 'Agent is editing…' : { saved: 'In Studio', pending: 'On laptop', offline: 'On laptop · Studio unreachable', auth: 'On laptop · Studio needs a token', conflict: 'Changed in Studio', error: d.syncError ?? 'Not synced' }[d.sync];
   $('undo').hidden = !d.canUndo;
   $<HTMLButtonElement>('publish').disabled = d.running;
   const notice = $('notice');
   notice.replaceChildren();
   if (d.conflictText !== null) notice.append('This post was also edited in Studio. ', button('Keep this one', () => attempt(() => api('resolve', { id: d.id, keep: 'mine' }))), button('Use Studio’s', () => attempt(() => api('resolve', { id: d.id, keep: 'studio' }))));
+  else if (rescued !== null && !d.running) notice.append('This draft changed on another screen. ', button('Use what I typed here', () => { textEl.value = rescued!; rescued = null; queueSave(0); render(); }), button('Dismiss', () => { rescued = null; render(); }));
   else if (d.sync === 'error') notice.append(`Studio did not take this: ${d.syncError}`);
   else if (d.broken.length && !d.running) notice.append(`${d.broken.length === 1 ? 'A quote does' : `${d.broken.length} quotes do`} not match the source (line ${d.broken.map(b => b.line).join(', ')}). `, button('Ask agent to fix', () => ask('Some quoted passages do not match sources.md exactly. Make each one an exact copy of the passage it was meant to be.')));
   notice.hidden = !notice.childNodes.length;
   const wasEnd = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 40;
-  const lines = [...d.chat, ...(d.running ? [{ role: 'agent' as const, text: live || '…' }] : [])];
+  const lines = [...d.chat, ...(d.running ? [{ role: 'agent', text: live || '…' }] : [])];
   logEl.replaceChildren(...lines.map(l => el('p', { className: l.role, textContent: l.text })));
   if (wasEnd || d.running) logEl.scrollTop = logEl.scrollHeight;
-  $('chips').replaceChildren(...(d.chat.length ? [] : CHIPS.filter(c => d.sources.length || c[0] === 'Proofread').map(([label, text]) => button(label, () => ask(text)))));
+  $('chips').replaceChildren(...(d.chat.length ? [] : CHIPS.filter(c => d.hasSources || c[0] === 'Proofread').map(([label, text]) => button(label, () => ask(text)))));
   const send = $('send');
   send.textContent = d.running ? '■' : '↑';
   send.setAttribute('aria-label', d.running ? 'Stop the agent' : 'Send');
 }
 
-/** Takes the laptop's copy, unless this page holds edits it has not saved. */
-async function sync() {
-  if (!draft) return;
-  const id = draft.id;
-  const next = await api<Draft>('draft', { id });
-  if (draft?.id !== id || (next.rev < draft.rev)) return;
+/** Takes the laptop's draft. Text typed here and not yet saved stays, unless
+ * the draft itself moved: then it is kept one tap away. */
+function take(next: Draft) {
   const typed = textEl.value !== base;
-  if (!typed || next.running) {
-    if (textEl.value !== next.text) { const { selectionStart, selectionEnd, scrollTop } = textEl; textEl.value = next.text; textEl.setSelectionRange(selectionStart, selectionEnd); textEl.scrollTop = scrollTop; }
-    base = next.text;
-    draft = next;
-  } else draft = { ...next, rev: next.text === base ? next.rev : draft.rev };
+  if (typed && (next.text !== base || next.running) && textEl.value !== next.text) { rescued = textEl.value; textEl.value = next.text; }
+  else if (!typed && textEl.value !== next.text) {
+    const { selectionStart, selectionEnd, scrollTop } = textEl;
+    textEl.value = next.text; textEl.setSelectionRange(selectionStart, selectionEnd); textEl.scrollTop = scrollTop;
+  }
+  draft = next; base = next.text;
   if (!next.running) live = '';
   render();
-  if (previewing && !next.running) attempt(refreshPreview);
+  if (next.sync === 'auth') connect();
+  if (previewing && !next.running && next.text !== previewed) attempt(refreshPreview);
+}
+
+async function sync() {
+  const id = draft?.id;
+  if (!id) return;
+  const next = await api<Draft>('draft', { id });
+  if (draft?.id === id && next.rev >= draft.rev) take(next);
 }
 
 async function save() {
   if (!draft || draft.running || textEl.value === base) return;
   const id = draft.id, text = textEl.value;
-  try {
-    const next = await api<Draft>('save', { id, text, rev: draft.rev });
-    if (draft?.id !== id) return;
-    base = text; draft = next; render();
-  } catch (error) {
-    if (!(error instanceof Failure) || error.status !== 409 || draft?.id !== id) throw error;
-    // Another page or the agent has the newer text; keep what was typed here one tap away.
-    const mine = textEl.value;
-    const next = await api<Draft>('draft', { id });
-    if (draft?.id !== id) return;
-    draft = next; base = next.text; textEl.value = next.text; render();
-    if (next.running || mine === next.text) return;
-    const n = $('notice');
-    n.replaceChildren('This draft changed on another screen. ', button('Use what I typed here', () => { textEl.value = mine; queueSave(0); n.hidden = true; }));
-    n.hidden = false;
-  }
+  const result = await api<{ stale: boolean; draft: Draft }>('save', { id, text, rev: draft.rev });
+  if (draft?.id !== id) return;
+  if (!result.stale) base = text;
+  take(result.draft);
 }
 function queueSave(delay = 500) { clearTimeout(saveTimer); saveTimer = window.setTimeout(() => { attempt(flush); }, delay); }
 async function flush(): Promise<void> {
@@ -290,7 +298,7 @@ async function refreshPreview() {
   const id = draft.id;
   await flush();
   const result = await api<{ html: string; text: string; errors: string[] }>('preview', { id });
-  if (draft?.id === id) previewEl.replaceChildren(clean(result.html));
+  if (draft?.id === id) { previewed = result.text; previewEl.replaceChildren(clean(result.html)); }
   return result;
 }
 function setPreview(on: boolean) {
@@ -306,15 +314,13 @@ $('publish').onclick = () => attempt(async () => {
   if (!d) return;
   const result = await refreshPreview();
   if (!result) return;
-  const prose = el('div', { className: 'prose' });
-  prose.append(clean(result.html));
   const body = el('div', { className: 'body' }, el('h2', { textContent: d.version ? `Publish version ${d.version + 1}?` : 'Publish this?' }),
-    ...result.errors.map(e => el('p', { className: 'err', textContent: e })), prose);
+    ...result.errors.map(e => el('p', { className: 'err', textContent: e })), el('div', { className: 'prose' }, clean(result.html)));
   const go = button(d.version ? 'Publish update' : 'Publish publicly', () => {
     go.disabled = true;
     attempt(async () => {
       try {
-        const p = await api<{ version: number; warning: string | null; url: string }>('publish', { id: d.id, text: result.text });
+        const p = await api<{ version: number; warning: string | null }>('publish', { id: d.id, text: result.text });
         dialog.close();
         if (draft?.id === d.id) await closeDraft();
         toast(p.warning ?? `Published v${p.version}.`);
@@ -378,11 +384,10 @@ async function listen() {
   }
 }
 
+listen();
+attempt(() => load());
 attempt(async () => {
-  const s = await api<{ connected: boolean; expires: number | null }>('status');
-  listen();
-  if (!s.connected) return connect();
-  const days = s.expires ? Math.floor((s.expires * 1000 - Date.now()) / 86400_000) : null;
+  const { expires } = await api<{ expires?: number | null }>('status');
+  const days = expires ? Math.floor((expires * 1000 - Date.now()) / 86400_000) : null;
   if (days !== null && days <= 3) toast(`The Studio token expires in ${Math.max(0, days)} days.`);
-  await load();
 });

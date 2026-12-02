@@ -4,23 +4,26 @@ export class StudioError extends Error {
   readonly status: number;
   readonly code: string;
   constructor(status: number, code: string, message: string) { super(message); this.status = status; this.code = code; }
+  /** Whether to wait, ask for a new token, or report it. */
+  get kind(): 'offline' | 'auth' | 'error' {
+    return this.status === 401 ? 'auth' : this.status === 0 || this.status === 429 || this.status >= 500 ? 'offline' : 'error';
+  }
 }
 
-export interface StubOf { origin?: string; id?: string; version?: number; url?: string }
 export interface Item {
   id: string; revision: number; kind: 'fragment' | 'thread'; status: 'draft' | 'public' | 'private' | 'withdrawn';
-  updated: string; version: number; contentMd: string; dirty: boolean; stubOf: StubOf | null;
+  updated: string; version: number; contentMd: string; dirty: boolean; stubOf: { id?: string } | null;
 }
 export interface ReadingEntry {
-  key: string; source: 'own' | 'imported'; kind: 'fragment' | 'thread'; withdrawn: boolean; l0: boolean;
+  key: string; withdrawn: boolean; l0: boolean;
   contentHtml: string; displayAt: string;
-  own?: { id: string; private?: boolean; draft?: boolean };
+  own?: { id: string };
   imported?: {
     subscriptionId: string; subscriptionTitle: string; remoteId: string; sourceUrl: string | null;
     version: number; readVersion: number | null;
   };
 }
-export interface Preview { html: string; errors?: { directive?: string; reason: string }[]; linkErrors?: { directive?: string; reason: string }[] }
+export interface Preview { html: string; errors?: { reason: string }[]; linkErrors?: { reason: string }[] }
 interface Page<T> { items: T[]; page: { nextCursor: string | null } }
 
 export class Studio {
@@ -50,7 +53,7 @@ export class Studio {
     return data as T;
   }
 
-  capabilities = () => this.call<{ contractVersion: string; scopes?: string[] }>('GET', '/capabilities');
+  capabilities = () => this.call<{ scopes?: string[] }>('GET', '/capabilities');
   reading = (limit: number, cursor?: string) =>
     this.call<Page<ReadingEntry>>('GET', `/reading?limit=${limit}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`);
   markRead = (items: { sub: string; remoteId: string; version: number; readAt: string }[]) => this.call('POST', '/reading/read', { items });

@@ -21,8 +21,7 @@ When asked for an opinion, answer without editing. Replies are read on a phone: 
 const TURN_LIMIT = 5 * 60_000;
 
 export class Agent {
-  private children = new Map<string, ChildProcess>();
-  private stopping = new Set<string>();
+  private runs = new Map<string, { child: ChildProcess; stopped: boolean }>();
   private drafts: Drafts;
   private live: (id: string, text: string) => void;
 
@@ -35,8 +34,11 @@ export class Agent {
     });
   }
 
-  stop(id: string) { if (this.children.get(id)?.kill('SIGINT')) this.stopping.add(id); }
-  stopAll() { for (const child of this.children.values()) child.kill('SIGTERM'); }
+  stop(id: string) {
+    const run = this.runs.get(id);
+    if (run) run.stopped = run.child.kill('SIGINT');
+  }
+  stopAll() { for (const { child } of this.runs.values()) child.kill('SIGTERM'); }
 
   private async run(draft: Draft, message: string) {
     const id = draft.meta.id;
@@ -44,10 +46,10 @@ export class Agent {
       '-p', '--restricted', '--strict-mcp-config', '--tools', 'Read,Edit,Write', '--permission-mode', 'acceptEdits',
       '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--system-prompt', PROMPT,
       ...(draft.meta.session ? ['--resume', draft.meta.session] : []),
-    ], { cwd: draft.work, stdio: ['pipe', 'pipe', 'pipe'] });
-    this.children.set(id, child);
-    let text = '', errors = '', buffer = '', finished = false, stopped = false;
-    const limit = setTimeout(() => child.kill('SIGTERM'), TURN_LIMIT);
+    ], { cwd: draft.work, stdio: ['pipe', 'pipe', 'pipe'], timeout: TURN_LIMIT });
+    const run = { child, stopped: false };
+    this.runs.set(id, run);
+    let text = '', errors = '', buffer = '', finished = false;
     child.stdin.on('error', () => {});
     // On stdin, so a message starting with a dash is never read as a flag.
     child.stdin.end(message);
@@ -72,11 +74,13 @@ export class Agent {
     try {
       await new Promise<void>((done, fail) => {
         child.on('error', fail);
-        child.on('close', (_code, signal) => { stopped = this.stopping.delete(id) || signal !== null; done(); });
+        child.on('close', () => done());
       });
-    } finally { clearTimeout(limit); this.children.delete(id); }
+    } finally { this.runs.delete(id); }
     if (buffer) handle(buffer);
+    const cut = run.stopped ? 'Stopped.' : child.killed ? 'Stopped: the agent took too long.' : null;
     await this.drafts.endTurn(draft, finished ? { role: 'agent', text: text.trim() || 'Done.' }
-      : { role: 'note', text: stopped ? `${text.trim()}\n\nStopped.`.trim() : `The agent failed. ${errors.trim().split('\n').at(-1) ?? ''}`.trim() });
+      : cut ? { role: 'note', text: `${text.trim()}\n\n${cut}`.trim() }
+      : { role: 'note', text: `The agent failed. ${errors.trim().split('\n').at(-1) ?? ''}`.trim() });
   }
 }

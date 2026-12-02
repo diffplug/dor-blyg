@@ -1,3 +1,4 @@
+import { EventEmitter, once } from 'node:events';
 import { mkdir, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -24,12 +25,12 @@ const HOLD = 20_000;
 const boot = Date.now();
 let seq = 0;
 let events: { seq: number; type: 'draft' | 'live'; id: string; text?: string }[] = [];
-const waiting = new Set<() => void>();
+const moved = new EventEmitter().setMaxListeners(0);
 const emit = (type: 'draft' | 'live', id: string, text?: string) => {
   // Only the newest of each matters: a page re-reads the draft, and live text is whole.
   events = events.filter(e => !(e.type === type && e.id === id));
   events.push({ seq: ++seq, type, id, text });
-  for (const wake of waiting) wake();
+  moved.emit('event');
 };
 
 const drafts = new Drafts(root, studio, id => emit('draft', id));
@@ -46,10 +47,10 @@ const str = (v: unknown, limit = 4096): string => {
 const TEXT_LIMIT = 500_000;
 
 async function status() {
-  if (!studio.token) return { connected: false, origin: studio.origin, error: null };
+  if (!studio.token) return { connected: false, origin: studio.origin };
   let expires: number | null = null;
   try { expires = JSON.parse(Buffer.from(studio.token.split('.')[1], 'base64url').toString()).exp ?? null; } catch { /* not a JWT */ }
-  return { connected: true, origin: studio.origin, expires, error: null };
+  return { connected: true, origin: studio.origin, expires };
 }
 
 const actions: Record<string, (body: any, closed: AbortSignal) => Promise<unknown>> = {
@@ -65,11 +66,12 @@ const actions: Record<string, (body: any, closed: AbortSignal) => Promise<unknow
       if (!process.env.DOR_BLYG_TOKEN) await storeToken(studio.origin, value);
     } catch (error) {
       studio.token = before;
-      if (error instanceof StudioError && error.status === 401) throw new HttpError(400, 'Studio refused that token.');
+      if (error instanceof StudioError && error.kind === 'auth') throw new HttpError(400, 'Studio refused that token.');
       if (!(error instanceof HttpError) && !(error instanceof StudioError)) throw new HttpError(400, (error as Error).message);
       throw error;
     }
     feed.reset();
+    drafts.retry();
     return status();
   },
   feed: ({ from, refresh }) => feed.slice(Number.isInteger(from) && from >= 0 ? from : 0, refresh === true),
@@ -84,12 +86,19 @@ const actions: Record<string, (body: any, closed: AbortSignal) => Promise<unknow
     if (!entry) throw new HttpError(404, 'Refresh the feed and try again.');
     return { id: await drafts.createResponse(entry, selection === undefined ? null : normalizeSelection(str(selection, TEXT_LIMIT)) || null) };
   },
+  async open({ id }) {
+    const draft = await drafts.get(str(id));
+    // The copy here shows at once; Studio's arrives as a change if it moved.
+    drafts.refresh(draft).catch(() => {});
+    return drafts.view(draft);
+  },
   draft: async ({ id }) => drafts.view(await drafts.get(str(id))),
   save: ({ id, text, rev }) => drafts.save(str(id), str(text, TEXT_LIMIT), rev),
   async preview({ id }) {
     const draft = await drafts.get(str(id));
-    const { html, errors = [], linkErrors = [] } = await studio.preview(draft.text, draft.meta.kind, draft.meta.id);
-    return { html, text: draft.text, errors: [...errors, ...linkErrors].map(e => e.reason) };
+    const { text } = draft;
+    const { html, errors = [], linkErrors = [] } = await studio.preview(text, draft.kind, draft.meta.id);
+    return { html, text, errors: [...errors, ...linkErrors].map(e => e.reason) };
   },
   publish: ({ id, text }) => drafts.publish(str(id), str(text, TEXT_LIMIT)),
   discard: ({ id }) => drafts.discard(str(id)),
@@ -100,12 +109,7 @@ const actions: Record<string, (body: any, closed: AbortSignal) => Promise<unknow
   poll: async ({ since, from }, closed) => {
     const fresh = from === boot && Number.isInteger(since) && since <= seq;
     if (!fresh) return { boot, seq, events: [], reset: true };
-    if (seq === since) await new Promise<void>(done => {
-      const wake = () => { clearTimeout(timer); waiting.delete(wake); done(); };
-      const timer = setTimeout(wake, HOLD);
-      waiting.add(wake);
-      closed.addEventListener('abort', wake);
-    });
+    if (seq === since) await once(moved, 'event', { signal: AbortSignal.any([closed, AbortSignal.timeout(HOLD)]) }).catch(() => {});
     return { boot, seq, events: events.filter(e => e.seq > since), reset: false };
   },
 };
@@ -129,7 +133,7 @@ async function route(req: IncomingMessage, res: ServerResponse, prefix: string) 
   } catch (error) {
     if (error instanceof StudioError) {
       // A dead token reads differently from a failure, so the page can ask for a new one.
-      throw new HttpError(error.status === 401 ? 401 : 502, error.message);
+      throw new HttpError(error.kind === 'auth' ? 401 : 502, error.message);
     }
     if (!(error instanceof HttpError)) console.error(`${name}:`, error);
     throw error;
