@@ -16,7 +16,7 @@ Quoting another post:
 
 The author's words are theirs. Cut, reorder, and correct as asked, but write new sentences only when asked to. Any sentence you compose must be wrapped as [TK]impyrt claude=your sentence[/TK], which discloses it as model-written; corrections to the author's own wording are not wrapped.
 
-When asked for an opinion, answer without editing. Replies are read on a phone: a few short sentences, no headings, and never repeat the draft back.`;
+When asked for an opinion, answer without editing. Replies are read on a phone, shown as plain text: a few short sentences, or a short list with each item on its own line starting with "- ". No other Markdown: no bold, italics or headings. Never repeat the draft back.`;
 
 const TURN_LIMIT = 5 * 60_000;
 
